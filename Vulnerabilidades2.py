@@ -1,98 +1,264 @@
 # ============================================================
-# Vulnerability Collector (Real Data)
+# CVE Collector from Official CVEProject GitHub
 # ------------------------------------------------------------
-# Descripción:
-# Este script recopila vulnerabilidades reales desde la API
-# de la National Vulnerability Database (NVD) y exporta los
-# resultados a un archivo Excel (.xlsx).
+# Descarga vulnerabilidades reales desde el repositorio
+# oficial CVEProject y exporta a Excel.
 #
-# Autor: Tu Nombre
 # Requisitos:
 #   pip install pandas openpyxl requests
 #
 # Uso:
 #   python vulnerability_collector.py
-#
-# Resultado:
-#   Se generará un archivo llamado:
-#   vulnerabilities_report.xlsx
 # ============================================================
 
 import requests
 import pandas as pd
+import json
+
+from datetime import datetime, timedelta, timezone
+
 
 # ------------------------------------------------------------
-# Función para recopilar vulnerabilidades desde NVD
+# Configuración
+# ------------------------------------------------------------
+
+OUTPUT_FILE = "cve_vulnerabilities.xlsx"
+
+# Archivos JSON oficiales del proyecto CVE
+CVE_FEEDS = [
+    "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2024/0xxx/CVE-2024-0001.json",
+    "https://raw.githubusercontent.com/CVEProject/cvelistV5/main/cves/2025/0xxx/CVE-2025-0001.json"
+]
+
+
+# ------------------------------------------------------------
+# Obtener vulnerabilidades
 # ------------------------------------------------------------
 
 def collect_vulnerabilities():
-    """
-    Recopila vulnerabilidades reales desde la API de NVD.
-    """
-    url = "https://services.nvd.nist.gov/rest/json/cves/2.0?resultsPerPage=10"
-    response = requests.get(url)
 
-    if response.status_code == 200:
-        data = response.json()
-        vulnerabilities = []
+    vulnerabilities = []
 
-        for item in data.get("vulnerabilities", []):
-            cve = item.get("cve", {})
-            vuln_info = {
-                "ID": cve.get("id"),
-                "Descripción": cve.get("descriptions", [{}])[0].get("value", ""),
-                "Severidad": cve.get("metrics", {}).get("cvssMetricV2", [{}])[0].get("baseSeverity", "N/A"),
-                "Fecha_Publicación": cve.get("published", "")
-            }
-            vulnerabilities.append(vuln_info)
+    # Últimos 2 años
+    two_years_ago = (
+        datetime.now(timezone.utc)
+        - timedelta(days=730)
+    )
 
-        return vulnerabilities
-    else:
-        print("Error al obtener datos de NVD:", response.status_code)
-        return []
+    # --------------------------------------------------------
+    # Generar múltiples CVEs automáticamente
+    # --------------------------------------------------------
+
+    years = [2024, 2025]
+
+    for year in years:
+
+        print(f"\n[+] Procesando año {year}...")
+
+        # Intentar miles de CVEs
+        for number in range(1, 2000):
+
+            # Formato CVE
+            cve_number = str(number).zfill(4)
+
+            url = (
+                f"https://raw.githubusercontent.com/"
+                f"CVEProject/cvelistV5/main/"
+                f"cves/{year}/0xxx/"
+                f"CVE-{year}-{cve_number}.json"
+            )
+
+            try:
+
+                response = requests.get(
+                    url,
+                    timeout=10
+                )
+
+                # Si no existe
+                if response.status_code != 200:
+                    continue
+
+                item = response.json()
+
+            except Exception:
+                continue
+
+            # ------------------------------------------------
+            # Obtener metadata
+            # ------------------------------------------------
+
+            metadata = item.get(
+                "cveMetadata",
+                {}
+            )
+
+            containers = item.get(
+                "containers",
+                {}
+            )
+
+            cna = containers.get(
+                "cna",
+                {}
+            )
+
+            # ------------------------------------------------
+            # Fecha
+            # ------------------------------------------------
+
+            published = metadata.get(
+                "datePublished",
+                "N/A"
+            )
+
+            try:
+
+                published_date = datetime.fromisoformat(
+                    published.replace("Z", "+00:00")
+                )
+
+            except Exception:
+                continue
+
+            # Filtrar últimos 2 años
+            if published_date < two_years_ago:
+                continue
+
+            # ------------------------------------------------
+            # Descripción
+            # ------------------------------------------------
+
+            description = "N/A"
+
+            descriptions = cna.get(
+                "descriptions",
+                []
+            )
+
+            if descriptions:
+
+                description = descriptions[0].get(
+                    "value",
+                    "N/A"
+                )
+
+            # ------------------------------------------------
+            # Severidad CVSS
+            # ------------------------------------------------
+
+            severity = "N/A"
+
+            metrics = cna.get(
+                "metrics",
+                []
+            )
+
+            if metrics:
+
+                cvss = metrics[0].get(
+                    "cvssV3_1",
+                    {}
+                )
+
+                severity = cvss.get(
+                    "baseSeverity",
+                    "N/A"
+                )
+
+            # ------------------------------------------------
+            # Referencias
+            # ------------------------------------------------
+
+            references = []
+
+            refs = cna.get(
+                "references",
+                []
+            )
+
+            for ref in refs:
+
+                url_ref = ref.get("url")
+
+                if url_ref:
+
+                    references.append(url_ref)
+
+            vulnerabilities.append({
+
+                "CVE_ID": metadata.get(
+                    "cveId",
+                    "N/A"
+                ),
+
+                "Descripción": description,
+
+                "Severidad": severity,
+
+                "Publicado": published,
+
+                "Referencias": ", ".join(references)
+
+            })
+
+            # Mostrar progreso
+            if len(vulnerabilities) % 100 == 0:
+
+                print(f"[+] "
+                      f"{len(vulnerabilities)} "
+                      f"CVEs recopiladas")
+
+    return vulnerabilities
+
 
 # ------------------------------------------------------------
-# Función para exportar a Excel
+# Exportar Excel
 # ------------------------------------------------------------
 
 def export_to_excel(vulnerabilities):
-    """
-    Convierte la lista de vulnerabilidades en un DataFrame
-    y la exporta a Excel.
-    """
-    if not vulnerabilities:
-        print("No se encontraron vulnerabilidades para exportar.")
-        return
 
     df = pd.DataFrame(vulnerabilities)
-    output_file = "vulnerabilities_report.xlsx"
-    df.to_excel(output_file, index=False, engine="openpyxl")
 
-    print(f"\n[+] Report successfully exported to: {output_file}")
+    # Eliminar duplicados
+    df.drop_duplicates(
+        subset=["CVE_ID"],
+        inplace=True
+    )
+
+    df.to_excel(
+        OUTPUT_FILE,
+        index=False,
+        engine="openpyxl"
+    )
+
+    print(f"\n[+] Excel generado:")
+    print(OUTPUT_FILE)
+
+    print(f"[+] Total registros:")
+    print(len(df))
+
 
 # ------------------------------------------------------------
-# Función principal
+# Main
 # ------------------------------------------------------------
 
 def main():
+
     print("===================================")
-    print(" Vulnerability Collection Script ")
-    print("===================================\n")
+    print(" CVE Collector ")
+    print("===================================")
 
     vulnerabilities = collect_vulnerabilities()
 
-    print("[+] Vulnerabilities detected:\n")
-    for vuln in vulnerabilities:
-        print(f"ID: {vuln['ID']}")
-        print(f"Severidad: {vuln['Severidad']}")
-        print(f"Descripción: {vuln['Descripción'][:100]}...")  # Mostrar solo primeros 100 caracteres
-        print(f"Fecha_Publicación: {vuln['Fecha_Publicación']}")
-        print("-" * 50)
+    print(f"\n[+] Vulnerabilidades recopiladas:")
+    print(len(vulnerabilities))
 
     export_to_excel(vulnerabilities)
 
+
 # ------------------------------------------------------------
-# Punto de entrada del script
+# Entry Point
 # ------------------------------------------------------------
 
 if __name__ == "__main__":
